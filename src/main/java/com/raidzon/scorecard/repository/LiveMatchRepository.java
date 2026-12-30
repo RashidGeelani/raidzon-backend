@@ -41,13 +41,14 @@ public class LiveMatchRepository {
         }
         return target;
     }
+    /** SQL: match m has a public page (/watch/{id}): not removed, and a tournament fixture or a published scorecard. */
+    public static String watchable(String m){
+        return "("+m+".removed_at IS NULL AND (EXISTS(SELECT 1 FROM tournament_fixtures wf WHERE wf.match_id="+m+".id)"
+            +" OR EXISTS(SELECT 1 FROM public_scorecards ws WHERE ws.match_id="+m+".id AND ws.published)))";
+    }
     @Transactional(readOnly=true, isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
     public LiveMatchView read(UUID id){
-        var rows=jdbc.queryForList("""
-            SELECT projection,version,updated_at FROM matches m WHERE id=? AND removed_at IS NULL AND (
-                EXISTS(SELECT 1 FROM tournament_fixtures f WHERE f.match_id=m.id)
-                OR EXISTS(SELECT 1 FROM public_scorecards s WHERE s.match_id=m.id AND s.published))
-            """,id);
+        var rows=jdbc.queryForList("SELECT projection,version,updated_at FROM matches m WHERE id=? AND "+watchable("m"),id);
         if(rows.isEmpty())throw notPublic();
         var row=rows.getFirst();
         // Every event, so viewers get the full match log during and after the game.

@@ -25,7 +25,7 @@ public class AuthController {
         if(enabled && pepper.length()<32) throw new IllegalStateException("Configure an authentication pepper before enabling widget sign-in.");
         this.widget=enabled?new Msg91WidgetClient(key,json):null;
     }
-    @GetMapping("/capabilities") public Map<String,Boolean> capabilities(){return Map.of("smsAvailable",auth.available(),"widgetAvailable",widget!=null);}
+    @GetMapping("/capabilities") public Map<String,Boolean> capabilities(){return Map.of("smsAvailable",auth.available(),"widgetAvailable",widget!=null,"problemReports",true);}
     public record WidgetInput(String accessToken,UUID deviceId,String deviceSecret) {}
     @PostMapping("/widget") public AuthService.Session widget(@RequestBody WidgetInput input,HttpServletRequest request){
         return auth.verifyWidget(input.accessToken(),input.deviceId(),input.deviceSecret(),request.getRemoteAddr(),widget);

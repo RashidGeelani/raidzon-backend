@@ -15,6 +15,9 @@ public class AccountService {
     public AccountDashboard dashboard(AuthIdentity identity) {
         return accounts.dashboard(identity.accountId(), identity.deviceId()).withAdmin(admins.isAdmin(identity.accountId()));
     }
+    public com.raidzon.account.dto.PlayedMatches playedMatches(AuthIdentity identity, java.util.UUID before) {
+        return accounts.playedMatches(identity.accountId(), before);
+    }
     public void edit(AuthIdentity identity, String token, com.raidzon.account.dto.EditPlayerProfile input) {
         String name = input.name() == null ? "" : input.name().strip();
         if (name.isBlank() || name.length() > 80 || name.codePoints().anyMatch(Character::isISOControl))

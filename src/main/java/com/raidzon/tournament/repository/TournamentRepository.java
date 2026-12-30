@@ -15,18 +15,28 @@ public class TournamentRepository {
     private final com.raidzon.promo.Sponsors sponsors;
     public TournamentRepository(JdbcTemplate jdbc, com.raidzon.promo.Sponsors sponsors) { this.jdbc=jdbc; this.sponsors=sponsors; }
     private static final org.springframework.jdbc.core.RowMapper<Tournament> ROW = (r,i) -> new Tournament(
-        r.getObject("id",UUID.class),r.getString("name"),r.getString("venue"),r.getDate("starts_on").toLocalDate(),r.getInt("half_minutes"),r.getInt("raid_seconds"));
+        r.getObject("id",UUID.class),r.getString("name"),r.getString("venue"),r.getDate("starts_on").toLocalDate(),r.getInt("half_minutes"),r.getInt("raid_seconds"),r.getString("state"),r.getString("district"));
     public List<Tournament> list(UUID owner) {
         return jdbc.query("SELECT * FROM tournaments WHERE owner_account_id=? ORDER BY created_at DESC,id",ROW,owner);
     }
-    public List<Tournament> browse(String search) {
+    /** Tournament t is in this place; both parameters twice, null for anywhere. Starts with a space. */
+    private static final String IN_PLACE=" (?::text IS NULL OR t.state=?) AND (?::text IS NULL OR lower(t.district)=lower(?)) ";
+    /** Districts with at least one public tournament; typed spellings that differ only in case are one place. */
+    public List<Tournament.PlaceCount> places() {
         return jdbc.query("""
-            SELECT * FROM tournaments t WHERE NOT """ + CountingRules.testTournament("t") + """
-                AND (position(lower(?) in lower(t.name || ' ' || t.venue))>0
+            SELECT t.state,mode() WITHIN GROUP (ORDER BY t.district) AS district,count(*) AS tournaments
+            FROM tournaments t WHERE t.district IS NOT NULL AND NOT """ + CountingRules.testTournament("t") + " AND NOT " + CountingRules.hiddenTournament("t") + """
+            GROUP BY t.state,lower(t.district) ORDER BY t.state,lower(t.district)
+            """,(r,i)->new Tournament.PlaceCount(r.getString("state"),r.getString("district"),r.getLong("tournaments")));
+    }
+    public List<Tournament> browse(String search,String state,String district) {
+        return jdbc.query("""
+            SELECT * FROM tournaments t WHERE NOT """ + CountingRules.testTournament("t") + " AND NOT " + CountingRules.hiddenTournament("t") + " AND" + IN_PLACE + """
+                AND (position(lower(?) in lower(concat_ws(' ',t.name,t.venue,t.district,t.state)))>0
                 OR EXISTS(SELECT 1 FROM tournament_teams tt WHERE tt.tournament_id=t.id AND position(lower(?) in lower(tt.name))>0)
                 OR EXISTS(SELECT 1 FROM tournament_roster_players r WHERE r.tournament_id=t.id AND position(lower(?) in lower(r.name))>0))
             ORDER BY t.starts_on DESC,t.id LIMIT 100
-            """,ROW,search,search,search);
+            """,ROW,state,state,district,district,search,search,search);
     }
     /**
      * Player rankings. For one tournament: every completed match of that tournament.
@@ -64,8 +74,9 @@ public class TournamentRepository {
     /**
      * Unfinished matches anyone may watch (same rule as the live view: a tournament fixture or a published
      * scorecard), updated in the last 6 hours so abandoned matches drop off. Never practice or removed matches.
+     * With a place, only matches of tournaments there (a friendly has no place).
      */
-    public List<Tournament.LiveMatch> liveMatches() {
+    public List<Tournament.LiveMatch> liveMatches(String state,String district) {
         return jdbc.query("""
             SELECT m.id,t.id AS tournament_id,t.name AS tournament_name,
                 m.projection->'teams'->0->>'name' AS team_a,m.projection->'teams'->1->>'name' AS team_b,
@@ -75,10 +86,10 @@ public class TournamentRepository {
             WHERE m.removed_at IS NULL AND NOT m.practice AND m.projection->>'status'<>'COMPLETED'
                 AND m.updated_at>now()-interval '6 hours'
                 AND (f.id IS NOT NULL OR EXISTS(SELECT 1 FROM public_scorecards s WHERE s.match_id=m.id AND s.published))
-                AND NOT """ + CountingRules.testMatch("m") + " AND (t.id IS NULL OR NOT " + CountingRules.testTournament("t") + ")" + """
+                AND NOT """ + CountingRules.testMatch("m") + " AND (t.id IS NULL OR NOT " + CountingRules.testTournament("t") + ") AND" + IN_PLACE + """
             ORDER BY m.updated_at DESC LIMIT 50
             """,(r,i)->new Tournament.LiveMatch(r.getObject("id",UUID.class),r.getObject("tournament_id",UUID.class),r.getString("tournament_name"),
-                r.getString("team_a"),r.getString("team_b"),r.getInt("score_a"),r.getInt("score_b"),r.getString("status"),r.getTimestamp("updated_at").toInstant()));
+                r.getString("team_a"),r.getString("team_b"),r.getInt("score_a"),r.getInt("score_b"),r.getString("status"),r.getTimestamp("updated_at").toInstant()),state,state,district,district);
     }
     /** Players with a public page (see publicPlayer) whose name contains the search; best scorers first. Same matches as the profile stats. */
     public List<Tournament.PlayerRanking> searchPlayers(String search) {
@@ -92,12 +103,14 @@ public class TournamentRepository {
             CROSS JOIN LATERAL jsonb_array_elements(m.projection->'teams') AS team(value)
             CROSS JOIN LATERAL jsonb_array_elements(team.value->'players') AS player(value)
             WHERE player.value->>'id'=l.local_player_id::text AND """ + com.raidzon.account.repository.AccountRepository.COUNTED + """
-                AND position(lower(?) in lower(COALESCE(p.display_name,p.initial_name)))>0
+                AND position(lower(?) in lower(COALESCE(p.display_name,p.initial_name)))>0 AND NOT """ + CountingRules.deletedProfile("p") + """
             GROUP BY p.id,p.display_name,p.initial_name ORDER BY sum((player.value->>'raidPoints')::bigint+(player.value->>'tacklePoints')::bigint) DESC,2,p.id LIMIT 20
             """,(r,i)->new Tournament.PlayerRanking(r.getObject("id",UUID.class),r.getString("name"),r.getLong("played"),r.getLong("raid_points"),r.getLong("tackle_points"),r.getString("team_name")),search);
     }
     /** A player's public stats: the same matches as their profile (AccountRepository.COUNTED), grouped by tournament. */
     public Tournament.PublicPlayer publicPlayer(UUID playerId) {
+        if(jdbc.queryForObject("SELECT count(*) FROM player_profiles p WHERE p.id=? AND NOT "+CountingRules.deletedProfile("p"),Integer.class,playerId)==0)
+            throw new AuthFailure(404,"PLAYER_NOT_FOUND","Player not found.");
         var tournaments=jdbc.query("""
             SELECT t.id,t.name,t.starts_on,count(DISTINCT m.id) AS played,
                 COALESCE(sum((player.value->>'raidPoints')::bigint),0) AS raid_points,
@@ -130,7 +143,7 @@ public class TournamentRepository {
             """,(org.springframework.jdbc.core.RowCallbackHandler) r->ownNames.put(r.getString("phone"),r.getString("display_name")),id);
         return new Tournament.PublicDetail(detail.tournament(),detail.teams().stream().map(team ->
             new Tournament.PublicTeam(team.id(),team.name(),team.roster().stream().map(player->ownNames.getOrDefault(player.phone(),player.name())).toList())).toList(),
-            detail.fixtures(),detail.standings(),detail.registrationOpen(),detail.format(),detail.groups(),detail.championId(),sponsors.list(id));
+            detail.fixtures(),detail.standings(),detail.registrationOpen(),detail.format(),detail.groups(),detail.championId(),sponsors.list(id),detail.finishedAt());
     }
     /** True when this tournament team was added by approving a team's join request. */
     public boolean joinedByRequest(UUID tournamentId, UUID tournamentTeamId) {
@@ -154,9 +167,19 @@ public class TournamentRepository {
         if(rows.isEmpty()) throw new AuthFailure(404,"TOURNAMENT_NOT_FOUND","Tournament not found in your account.");
         return rows.getFirst();
     }
+    /** owned(..., lock) for a change: refused once the organizer has finished the tournament. */
+    public Tournament editable(UUID id, UUID owner) {
+        var tournament=owned(id,owner,true);
+        if(finishedAt(id)!=null)throw new AuthFailure(409,"TOURNAMENT_FINISHED","This tournament is finished, so it can't be changed.");
+        return tournament;
+    }
+    public java.time.Instant finishedAt(UUID id){
+        var at=jdbc.queryForObject("SELECT finished_at FROM tournaments WHERE id=?",Timestamp.class,id);
+        return at==null?null:at.toInstant();
+    }
     public void create(Tournament value, UUID owner) {
-        jdbc.update("INSERT INTO tournaments(id,owner_account_id,name,venue,starts_on,half_minutes,raid_seconds) VALUES (?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING",
-            value.id(),owner,value.name(),value.venue(),value.startsOn(),value.halfMinutes(),value.raidSeconds());
+        jdbc.update("INSERT INTO tournaments(id,owner_account_id,name,venue,starts_on,half_minutes,raid_seconds,state,district) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING",
+            value.id(),owner,value.name(),value.venue(),value.startsOn(),value.halfMinutes(),value.raidSeconds(),value.state(),value.district());
         if(!owned(value.id(),owner,true).equals(value)) throw new AuthFailure(409,"ID_REUSED","Tournament ID was reused with different details.");
     }
     public Tournament.Detail detail(UUID id, UUID owner) {
@@ -183,7 +206,7 @@ public class TournamentRepository {
                 r.getObject("tie_a",Integer.class),r.getObject("tie_b",Integer.class),r.getString("winner"),r.getInt("schedule_revision"),
                 r.getString("stage"),r.getObject("group_id",UUID.class),r.getObject("round",Integer.class),r.getObject("slot",Integer.class),
                 r.getString("source_a"),r.getString("source_b"),null,null,null),id);
-        var settings=jdbc.queryForMap("SELECT registration_open,format,group_count,advance_per_group,third_place FROM tournaments WHERE id=?",id);
+        var settings=jdbc.queryForMap("SELECT registration_open,format,group_count,advance_per_group,third_place,finished_at FROM tournaments WHERE id=?",id);
         boolean open=Boolean.TRUE.equals(settings.get("registration_open"));
         String type=(String)settings.get("format");
         int advance=((Number)settings.get("advance_per_group")).intValue();
@@ -208,7 +231,9 @@ public class TournamentRepository {
         boolean locked=fixtures.stream().anyMatch(f->f.matchId()!=null);
         boolean generated=Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM tournament_fixtures WHERE tournament_id=? AND generated)",Boolean.class,id));
         var format=new Tournament.Format(type,((Number)settings.get("group_count")).intValue(),advance,Boolean.TRUE.equals(settings.get("third_place")),locked,generated);
-        return new Tournament.Detail(tournament,teams,resolved,standings,open,format,groups,com.raidzon.tournament.service.TournamentFormats.champion(resolved));
+        var finished=(Timestamp)settings.get("finished_at");
+        return new Tournament.Detail(tournament,teams,resolved,standings,open,format,groups,com.raidzon.tournament.service.TournamentFormats.champion(resolved),
+            finished==null?null:finished.toInstant());
     }
     /** Groups in order, each with its teams in draw order. League and knockout return one unnamed entry with the draw order. */
     public List<Tournament.Group> groups(UUID id){
@@ -437,6 +462,52 @@ public class TournamentRepository {
             """,String.class,sideA,sideB,id,fixture);
         if(!busy.isEmpty())conflict(String.join(" and ",busy)+(busy.size()==1?" is":" are")+" already playing a live match in this tournament. Finish that match first.");
         jdbc.update("UPDATE tournament_fixtures SET match_id=? WHERE id=?",match,fixture);
+    }
+    /** Saves edited details. Half length can't change once a match has been played in a fixture. */
+    public void editDetails(UUID id, Tournament.DetailsInput input) {
+        var current=jdbc.queryForObject("SELECT half_minutes FROM tournaments WHERE id=?",Integer.class,id);
+        if(current!=input.halfMinutes() && locked(id))
+            conflict("Half length can't change after a match has been played. Scorers can still change it for a single match.");
+        jdbc.update("UPDATE tournaments SET name=?,venue=?,starts_on=?,half_minutes=?,state=?,district=? WHERE id=?",
+            input.name(),input.venue(),input.startsOn(),input.halfMinutes(),input.state(),input.district(),id);
+    }
+    /**
+     * Removes a team that hasn't played: its unplayed fixtures go with it. If fixtures came from the format
+     * (generated) and no match has been played, every unplayed generated fixture is cleared too, because the
+     * draw no longer fits; the organizer generates them again. A team that joined by request has its request
+     * marked withdrawn, with a note saying the organizer removed it.
+     */
+    public Tournament.TeamRemoval removeTeam(UUID id, UUID team, java.util.function.Supplier<Tournament.Detail> detail) {
+        var rows=jdbc.queryForList("SELECT id FROM tournament_teams WHERE id=? AND tournament_id=? FOR UPDATE",team,id);
+        if(rows.isEmpty())throw new AuthFailure(404,"TEAM_NOT_FOUND","Team not found.");
+        if(Boolean.TRUE.equals(jdbc.queryForObject(
+            "SELECT EXISTS(SELECT 1 FROM tournament_fixtures WHERE tournament_id=? AND match_id IS NOT NULL AND ? IN (team_a_id,team_b_id))",Boolean.class,id,team)))
+            conflict("This team has already played (or is playing) a match here, so it can't be removed.");
+        boolean generated=Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM tournament_fixtures WHERE tournament_id=? AND generated)",Boolean.class,id));
+        boolean locked=locked(id);
+        // Once a match is played the draw is fixed (same rule as adding a team): taking a team out would leave a hole in it.
+        if(generated && locked && List.of("GROUPS_KNOCKOUT","KNOCKOUT").contains(format(id).type()))
+            conflict("The draw is locked because a match has been played, so teams can't be removed from this tournament.");
+        boolean regenerate=generated && !locked;
+        int removed=jdbc.update("DELETE FROM tournament_fixtures WHERE tournament_id=? AND match_id IS NULL AND (? IN (team_a_id,team_b_id)"
+            +(regenerate?" OR generated":"")+")",id,team);
+        jdbc.update("""
+            UPDATE tournament_join_requests SET status='WITHDRAWN',tournament_team_id=NULL,decision_note='Removed from the tournament by the organizer.'
+            WHERE tournament_id=? AND tournament_team_id=?
+            """,id,team);
+        jdbc.update("DELETE FROM tournament_roster_players WHERE team_id=?",team);
+        jdbc.update("DELETE FROM tournament_teams WHERE id=?",team);
+        return new Tournament.TeamRemoval(detail.get(),removed,regenerate);
+    }
+    /** Finishes the tournament: closes registration and freezes it. Refused while a fixture's match is still being played. */
+    public void finish(UUID id) {
+        if(finishedAt(id)!=null)return;
+        var live=jdbc.queryForObject("""
+            SELECT count(*) FROM tournament_fixtures f JOIN matches m ON m.id=f.match_id
+            WHERE f.tournament_id=? AND m.deleted_at IS NULL AND m.removed_at IS NULL AND m.projection->>'status'<>'COMPLETED'
+            """,Integer.class,id);
+        if(live>0)conflict(live==1?"A match is still being played. Finish it first.":live+" matches are still being played. Finish them first.");
+        jdbc.update("UPDATE tournaments SET finished_at=now(),registration_open=false WHERE id=?",id);
     }
     public void reschedule(UUID tournamentId, UUID fixtureId, Tournament.ScheduleInput input) {
         var rows=jdbc.query("SELECT scheduled_at,schedule_revision FROM tournament_fixtures WHERE id=? AND tournament_id=? FOR UPDATE",

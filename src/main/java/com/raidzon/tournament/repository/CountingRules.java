@@ -12,6 +12,10 @@ public final class CountingRules {
 
     /** Names starting with "TEST " mark automated test data: hidden from public lists and never counted in stats. */
     public static String testTournament(String t) { return "(" + t + ".name ILIKE 'TEST %')"; }
+    /** Hidden from public lists because its organizer deleted their account (its matches still count). */
+    public static String hiddenTournament(String t) { return "(" + t + ".hidden_at IS NOT NULL)"; }
+    /** A player profile whose person deleted their account: no public page, not searchable. */
+    public static String deletedProfile(String p) { return "(" + p + ".deleted_at IS NOT NULL)"; }
     public static String testMatch(String m) {
         return "(" + m + ".projection #>> '{teams,0,name}' ILIKE 'TEST %' OR " + m + ".projection #>> '{teams,1,name}' ILIKE 'TEST %')";
     }

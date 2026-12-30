@@ -71,7 +71,7 @@ public class ModerationController {
         return match(matchId, actor);
     }
 
-    private static String text(String value, int max, String label) {
+    static String text(String value, int max, String label) {
         if (value == null || value.isBlank()) return null;
         String trimmed = value.strip();
         if (trimmed.length() > max || trimmed.codePoints().anyMatch(c -> Character.isISOControl(c) && c != '\n'))

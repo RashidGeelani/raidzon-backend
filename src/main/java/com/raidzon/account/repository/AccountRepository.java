@@ -1,6 +1,9 @@
 package com.raidzon.account.repository;
 
 import com.raidzon.account.dto.AccountDashboard;
+import com.raidzon.account.dto.PlayedMatches;
+import com.raidzon.scorecard.repository.LiveMatchRepository;
+import com.raidzon.tournament.repository.CountingRules;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
@@ -12,6 +15,13 @@ public class AccountRepository {
     /** Kabaddi milestones per match: a Super 10 is 10+ raid points, a High 5 is 5+ tackle points. */
     static final int SUPER_TEN = 10, HIGH_FIVE = 5;
     private static final java.time.Duration NAME_CHANGE_INTERVAL = java.time.Duration.ofDays(30);
+    /** The account that created or scored match m is also one of its players. */
+    static final String SELF_SCORED = " " + """
+        EXISTS (
+            SELECT 1 FROM match_player_links sl JOIN player_profiles sp ON sp.id=sl.profile_id
+            JOIN user_accounts sa ON sa.phone=sp.phone
+            WHERE sl.match_id=m.id AND sa.id IN (m.owner_account_id, m.scoring_account_id))
+        """;
     /**
      * Which linked matches count in a player's stats (profile, public player page, player search): completed
      * (an unfinished match adds nothing), not practice, not removed, not self-scored, and a fixture of a tournament
@@ -22,11 +32,8 @@ public class AccountRepository {
      * Starts with a space: text blocks drop the trailing space of the line it is appended to.
      */
     public static final String COUNTED = " " + """
-        m.projection->>'status'='COMPLETED' AND NOT m.practice AND m.removed_at IS NULL AND NOT EXISTS (
-            SELECT 1 FROM match_player_links sl JOIN player_profiles sp ON sp.id=sl.profile_id
-            JOIN user_accounts sa ON sa.phone=sp.phone
-            WHERE sl.match_id=m.id AND sa.id IN (m.owner_account_id, m.scoring_account_id))
-        """ + " AND ((m.legacy_stats AND NOT " + com.raidzon.tournament.repository.CountingRules.testMatch("m") + ") OR "
+        m.projection->>'status'='COMPLETED' AND NOT m.practice AND m.removed_at IS NULL AND NOT
+        """ + SELF_SCORED + " AND ((m.legacy_stats AND NOT " + com.raidzon.tournament.repository.CountingRules.testMatch("m") + ") OR "
         + com.raidzon.tournament.repository.CountingRules.inEligibleTournament("m") + ") ";
     private final JdbcTemplate jdbc;
     public AccountRepository(JdbcTemplate jdbc) { this.jdbc = jdbc; }
@@ -89,6 +96,60 @@ public class AccountRepository {
                 rs.getBoolean("practice"), rs.getBoolean("removed"), rs.getBoolean("scoring_elsewhere")), accountId, deviceId, accountId);
         return new AccountDashboard(accountId,phone,profile,tournamentCount==null?0:tournamentCount,
             teamCount==null?0:teamCount,count==null?0:count,matches,false);
+    }
+
+    static final int PLAYED_PAGE = 20;
+    /**
+     * Matches this account's own player profile (claimed, same verified phone) played in, newest first. before: the last
+     * match already shown. counts comes from COUNTED, so it always agrees with the profile totals. Organizer-deleted
+     * matches are left out; admin-removed ones are listed but not viewable.
+     */
+    public PlayedMatches playedMatches(UUID accountId, UUID before) {
+        var found = jdbc.query("""
+            WITH mine AS (
+                SELECT l.match_id,l.local_player_id FROM match_player_links l JOIN player_profiles p ON p.id=l.profile_id
+                JOIN user_accounts a ON a.id=p.claimed_by AND a.phone=p.phone WHERE a.id=?
+            ), page AS (
+                SELECT * FROM matches WHERE deleted_at IS NULL AND id IN (SELECT match_id FROM mine)
+                    AND (?::uuid IS NULL OR (created_at,id)<(SELECT c.created_at,c.id FROM matches c
+                        WHERE c.id=? AND c.id IN (SELECT match_id FROM mine)))
+                ORDER BY created_at DESC,id DESC LIMIT ?
+            )
+            SELECT m.id,m.projection #>> '{teams,0,name}' AS team_a,m.projection #>> '{teams,1,name}' AS team_b,
+                (m.projection #>> '{scores,0}')::integer AS score_a,(m.projection #>> '{scores,1}')::integer AS score_b,
+                m.projection->>'status' AS status,m.created_at,m.practice,m.removed_at IS NOT NULL AS removed,
+                t.id IS NOT NULL AS in_tournament,t.name AS tournament_name,own.raid_points,own.tackle_points,
+                COALESCE(""" + COUNTED + ",false) AS counts," + SELF_SCORED + " AS self_scored,"
+                + CountingRules.testMatch("m") + " AS test_match,COALESCE(" + CountingRules.testTournament("t") + ",false) AS test_tournament,"
+                + LiveMatchRepository.watchable("m") + """
+                 AS viewable
+            FROM page m LEFT JOIN tournament_fixtures f ON f.match_id=m.id LEFT JOIN tournaments t ON t.id=f.tournament_id
+            CROSS JOIN LATERAL (
+                SELECT COALESCE(sum((player.value->>'raidPoints')::bigint),0) AS raid_points,
+                       COALESCE(sum((player.value->>'tacklePoints')::bigint),0) AS tackle_points
+                FROM mine CROSS JOIN LATERAL jsonb_array_elements(m.projection->'teams') AS team(value)
+                CROSS JOIN LATERAL jsonb_array_elements(team.value->'players') AS player(value)
+                WHERE mine.match_id=m.id AND player.value->>'id'=mine.local_player_id::text
+            ) own
+            ORDER BY m.created_at DESC,m.id DESC
+            """, (rs, index) -> new PlayedMatches.Match(rs.getObject("id", UUID.class), rs.getString("team_a"), rs.getString("team_b"),
+                rs.getInt("score_a"), rs.getInt("score_b"), rs.getString("status"), rs.getTimestamp("created_at").getTime(),
+                rs.getString("tournament_name"), rs.getLong("raid_points"), rs.getLong("tackle_points"),
+                rs.getBoolean("counts"), reason(rs), rs.getBoolean("viewable")), accountId, before, before, PLAYED_PAGE + 1);
+        boolean more = found.size() > PLAYED_PAGE;
+        var page = more ? java.util.List.copyOf(found.subList(0, PLAYED_PAGE)) : found;
+        return new PlayedMatches(page, more ? page.getLast().id() : null);
+    }
+    /** The first thing that stops a match counting; null when COUNTED says it counts. */
+    private static PlayedMatches.Reason reason(java.sql.ResultSet rs) throws java.sql.SQLException {
+        if (rs.getBoolean("counts")) return null;
+        if (rs.getBoolean("removed")) return PlayedMatches.Reason.REMOVED;
+        if (!"COMPLETED".equals(rs.getString("status"))) return PlayedMatches.Reason.NOT_FINISHED;
+        if (rs.getBoolean("practice")) return PlayedMatches.Reason.PRACTICE;
+        if (rs.getBoolean("self_scored")) return PlayedMatches.Reason.SELF_SCORED;
+        if (rs.getBoolean("test_tournament")) return PlayedMatches.Reason.TEST_DATA;
+        if (rs.getBoolean("in_tournament")) return PlayedMatches.Reason.TOURNAMENT_TOO_SMALL;
+        return rs.getBoolean("test_match") ? PlayedMatches.Reason.TEST_DATA : PlayedMatches.Reason.FRIENDLY;
     }
 
     /**
