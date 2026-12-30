@@ -39,13 +39,13 @@ public class SitemapController {
             SELECT '/tournaments/'||t.id,COALESCE((SELECT max(fm.updated_at) FROM tournament_fixtures ff JOIN matches fm ON fm.id=ff.match_id
                 WHERE ff.tournament_id=t.id),t.starts_on::timestamptz)
             FROM tournaments t WHERE (SELECT count(*) FROM tournament_teams tt WHERE tt.tournament_id=t.id)>=2
-                AND NOT """ + CountingRules.testTournament("t") + """
+                AND NOT """ + CountingRules.testTournament("t") + " AND NOT " + CountingRules.hiddenTournament("t") + """
             UNION ALL
             -- Players with a public page: at least one match that counts in their stats (TournamentRepository.publicPlayer).
             -- (A tournament match: the public page groups stats by tournament, so legacy friendlies alone give no page.)
             SELECT '/players/'||l.profile_id,max(m.updated_at) FROM match_player_links l JOIN matches m ON m.id=l.match_id
-            JOIN tournament_fixtures pf ON pf.match_id=m.id
-            WHERE """ + com.raidzon.account.repository.AccountRepository.COUNTED + """
+            JOIN tournament_fixtures pf ON pf.match_id=m.id JOIN player_profiles sp ON sp.id=l.profile_id
+            WHERE NOT """ + CountingRules.deletedProfile("sp") + " AND " + com.raidzon.account.repository.AccountRepository.COUNTED + """
             GROUP BY l.profile_id
             ORDER BY updated_at DESC LIMIT 49000
             """,(org.springframework.jdbc.core.RowCallbackHandler) r->xml.append("<url><loc>").append(site).append(r.getString("path"))

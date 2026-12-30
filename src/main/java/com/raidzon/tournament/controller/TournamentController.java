@@ -25,5 +25,8 @@ public class TournamentController {
     @PostMapping("/{id}/format") public Tournament.Detail format(@PathVariable UUID id,@RequestBody Tournament.FormatInput input,@RequestAttribute("identity")AuthIdentity actor){return tournaments.setFormat(id,input,actor.accountId());}
     @PostMapping("/{id}/arrangement") public Tournament.Detail arrange(@PathVariable UUID id,@RequestBody Tournament.ArrangementInput input,@RequestAttribute("identity")AuthIdentity actor){return tournaments.arrange(id,input,actor.accountId());}
     @PostMapping("/{id}/fixtures/generate") public Tournament.Detail generate(@PathVariable UUID id,@RequestAttribute("identity")AuthIdentity actor){return tournaments.generate(id,actor.accountId());}
+    @PostMapping("/{id}/details") public Tournament.Detail details(@PathVariable UUID id,@RequestBody Tournament.DetailsInput input,@RequestAttribute("identity")AuthIdentity actor){return tournaments.editDetails(id,input,actor.accountId());}
+    @PostMapping("/{id}/teams/{team}/remove") public Tournament.TeamRemoval removeTeam(@PathVariable UUID id,@PathVariable UUID team,@RequestAttribute("identity")AuthIdentity actor){return tournaments.removeTeam(id,team,actor.accountId());}
+    @PostMapping("/{id}/finish") public Tournament.Detail finish(@PathVariable UUID id,@RequestAttribute("identity")AuthIdentity actor){return tournaments.finish(id,actor.accountId());}
     @PostMapping("/{id}/fixtures/{fixture}/schedule") public Tournament.Detail reschedule(@PathVariable UUID id,@PathVariable UUID fixture,@RequestBody Tournament.ScheduleInput input,@RequestAttribute("identity")AuthIdentity actor){return tournaments.reschedule(id,fixture,input,actor.accountId());}
 }

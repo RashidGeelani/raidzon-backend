@@ -23,7 +23,10 @@ public class TeamService {
     private static final Set<String> STAFF_ROLES = Set.of("MANAGER", "COACH");
     private final TeamRepository teams;
     private final NotificationRepository notifications;
-    public TeamService(TeamRepository teams, NotificationRepository notifications) { this.teams = teams; this.notifications = notifications; }
+    private final com.raidzon.push.PushService push;
+    public TeamService(TeamRepository teams, NotificationRepository notifications, com.raidzon.push.PushService push) {
+        this.teams = teams; this.notifications = notifications; this.push = push;
+    }
 
     public List<Team.Summary> mine(UUID account) { return teams.mine(account); }
 
@@ -178,9 +181,12 @@ public class TeamService {
     private boolean invite(UUID teamId, String phone, UUID actor) {
         UUID invitee = teams.accountFor(phone);
         if (actor.equals(invitee)) return true;
-        if (invitee != null)
-            notifications.notify(invitee, Notification.Kind.TEAM_INVITE, "You're invited to join " + teams.head(teamId).name(),
+        if (invitee != null) {
+            String team = teams.head(teamId).name();
+            notifications.notify(invitee, Notification.Kind.TEAM_INVITE, "You're invited to join " + team,
                     "Open Teams to accept or decline.", null, teamId, null);
+            push.teamInvite(invitee, team, teamId); // sent after this change is saved
+        }
         return false;
     }
 

@@ -16,18 +16,24 @@ public class TournamentService {
     private final com.raidzon.team.repository.TeamRepository teams;
     public TournamentService(TournamentRepository repository,com.raidzon.team.repository.TeamRepository teams){this.repository=repository;this.teams=teams;}
     public List<Tournament> list(UUID owner){return repository.list(owner);}
-    public List<Tournament> browse(String search) {
+    /** state and district narrow the list to one place (blank: everywhere). */
+    public List<Tournament> browse(String search,String state,String district) {
         String query=search.trim();
         if(query.length()>100) throw new com.raidzon.identity.service.AuthFailure(400,"INVALID_SEARCH","Search must be 100 characters or fewer.");
-        return repository.browse(query);
+        return repository.browse(query,filter(state),filter(district));
     }
     @Transactional(readOnly=true) public Tournament.PublicDetail publicDetail(UUID id){return repository.publicDetail(id);}
     @Transactional(readOnly=true) public Tournament.PublicPlayer publicPlayer(UUID id){return repository.publicPlayer(id);}
     /** Player search needs 2+ characters; a blank search returns only the live list. */
-    public Tournament.Explore explore(String search){
+    public Tournament.Explore explore(String search,String state,String district){
         String query=search.trim();
         if(query.length()>100) throw new com.raidzon.identity.service.AuthFailure(400,"INVALID_SEARCH","Search must be 100 characters or fewer.");
-        return new Tournament.Explore(repository.liveMatches(),query.length()<2?List.of():repository.searchPlayers(query));
+        return new Tournament.Explore(repository.liveMatches(filter(state),filter(district)),query.length()<2?List.of():repository.searchPlayers(query));
+    }
+    public Tournament.PlaceOptions places(){return new Tournament.PlaceOptions(Places.STATES,Places.DISTRICTS,repository.places());}
+    private static String filter(String value){
+        if(value!=null && value.length()>100) throw new com.raidzon.identity.service.AuthFailure(400,"INVALID_SEARCH","Search must be 100 characters or fewer.");
+        return Places.blankToNull(value);
     }
     public List<UUID> joined(UUID account){return repository.joined(account);}
     public List<Tournament.PlayerRanking> leaderboard(UUID id,String category){
@@ -41,14 +47,15 @@ public class TournamentService {
         required(input.id());
         if(input.startsOn()==null || input.halfMinutes()<1 || input.halfMinutes()>60)throw new IllegalArgumentException("Choose a start date and 1–60 minute halves.");
         if(input.raidSeconds()!=RAID_SECONDS)throw new IllegalArgumentException("Raids are the standard "+RAID_SECONDS+" seconds.");
-        var value=new Tournament(input.id(),name(input.name(),100),name(input.venue(),160),input.startsOn(),input.halfMinutes(),input.raidSeconds());
+        var place=Places.clean(input.state(),input.district());
+        var value=new Tournament(input.id(),name(input.name(),100),name(input.venue(),160),input.startsOn(),input.halfMinutes(),input.raidSeconds(),place.state(),place.district());
         repository.create(value,owner);return detail(value.id(),owner);
     }
     @Transactional public Tournament.Detail team(UUID id,Tournament.TeamInput input,UUID owner){
-        repository.owned(id,owner,true);required(input.id());repository.team(id,new Tournament.TeamInput(input.id(),name(input.name(),60)));return detail(id,owner);
+        repository.editable(id,owner);required(input.id());repository.team(id,new Tournament.TeamInput(input.id(),name(input.name(),60)));return detail(id,owner);
     }
     @Transactional public Tournament.Detail roster(UUID id,UUID team,Tournament.RosterInput input,UUID owner){
-        repository.owned(id,owner,true);
+        repository.editable(id,owner);
         if(input.players()==null || (!input.players().isEmpty() && (input.players().size()<Tournament.MIN_ROSTER || input.players().size()>Tournament.MAX_ROSTER)) || input.expectedRevision()<0)
             throw new IllegalArgumentException("Save a squad of 7 to 20 players, or clear the roster.");
         var players=input.players().stream().map(player->{
@@ -67,12 +74,12 @@ public class TournamentService {
         repository.roster(id,team,new Tournament.RosterInput(players,input.expectedRevision()));return detail(id,owner);
     }
     @Transactional public Tournament.Detail fixture(UUID id,Tournament.FixtureInput input,UUID owner){
-        repository.owned(id,owner,true);required(input.id());required(input.teamAId());required(input.teamBId());
+        repository.editable(id,owner);required(input.id());required(input.teamAId());required(input.teamBId());
         var normalized=new Tournament.FixtureInput(input.id(),input.teamAId(),input.teamBId(),input.scheduledAt()==null?null:input.scheduledAt().truncatedTo(java.time.temporal.ChronoUnit.MICROS));
         repository.fixture(id,normalized);return detail(id,owner);
     }
     @Transactional public Tournament.Detail link(UUID id,UUID fixture,Tournament.LinkInput input,UUID owner){
-        repository.owned(id,owner,true);required(input.matchId());
+        repository.editable(id,owner);required(input.matchId());
         // Knockout fixtures get their teams when earlier results decide them.
         var planned=repository.detail(id,owner).fixtures().stream().filter(f->f.id().equals(fixture)).findFirst().orElse(null);
         if(planned!=null && planned.matchId()==null){
@@ -84,7 +91,7 @@ public class TournamentService {
     }
     /** Format can change only until the first match is played in a fixture. Changing it clears unplayed fixtures. */
     @Transactional public Tournament.Detail setFormat(UUID id,Tournament.FormatInput input,UUID owner){
-        repository.owned(id,owner,true);
+        repository.editable(id,owner);
         String problem=com.raidzon.tournament.service.TournamentFormats.validate(input);
         if(problem!=null)throw new IllegalArgumentException(problem);
         var normalized="GROUPS_KNOCKOUT".equals(input.type()) ? input
@@ -94,12 +101,12 @@ public class TournamentService {
         repository.setFormat(id,normalized);return detail(id,owner);
     }
     @Transactional public Tournament.Detail arrange(UUID id,Tournament.ArrangementInput input,UUID owner){
-        repository.owned(id,owner,true);notLocked(id);
+        repository.editable(id,owner);notLocked(id);
         repository.arrange(id,input,"GROUPS_KNOCKOUT".equals(repository.format(id).type()));return detail(id,owner);
     }
     /** Replaces unplayed fixtures: round robin for a league, the bracket for knockout, group games plus bracket for groups. */
     @Transactional public Tournament.Detail generate(UUID id,UUID owner){
-        repository.owned(id,owner,true);notLocked(id);
+        repository.editable(id,owner);notLocked(id);
         var format=repository.format(id);
         var groups=repository.groups(id);
         var plan=new java.util.ArrayList<com.raidzon.tournament.service.TournamentFormats.Planned>();
@@ -126,18 +133,36 @@ public class TournamentService {
         }
         repository.replaceFixtures(id,plan);return detail(id,owner);
     }
+    /** Edit name, venue, start date and half length (same rules as create). */
+    @Transactional public Tournament.Detail editDetails(UUID id,Tournament.DetailsInput input,UUID owner){
+        var saved=repository.editable(id,owner);
+        if(input==null || input.startsOn()==null || input.halfMinutes()<1 || input.halfMinutes()>60)throw new IllegalArgumentException("Choose a start date and 1–60 minute halves.");
+        var place=input.state()==null && input.district()==null ? new Places.Place(saved.state(),saved.district()) : Places.clean(input.state(),input.district());
+        repository.editDetails(id,new Tournament.DetailsInput(name(input.name(),100),name(input.venue(),160),input.startsOn(),input.halfMinutes(),place.state(),place.district()));
+        return detail(id,owner);
+    }
+    @Transactional public Tournament.TeamRemoval removeTeam(UUID id,UUID team,UUID owner){
+        repository.editable(id,owner);
+        return repository.removeTeam(id,team,()->detail(id,owner));
+    }
+    /** Finishing can't be undone: the tournament is then read-only. Finishing twice is fine (retry-safe). */
+    @Transactional public Tournament.Detail finish(UUID id,UUID owner){
+        repository.owned(id,owner,true);
+        repository.finish(id);
+        return detail(id,owner);
+    }
     private void notLocked(UUID id){
         if(repository.locked(id))throw new com.raidzon.identity.service.AuthFailure(409,"FORMAT_LOCKED","The format is locked because a match has been played. Fixtures can no longer be regenerated.");
     }
     @Transactional public Tournament.Detail reschedule(UUID id,UUID fixture,Tournament.ScheduleInput input,UUID owner){
-        repository.owned(id,owner,true);
+        repository.editable(id,owner);
         if(input.expectedRevision()<0)throw new IllegalArgumentException("Invalid fixture revision.");
         var normalized=new Tournament.ScheduleInput(input.scheduledAt()==null?null:input.scheduledAt().truncatedTo(java.time.temporal.ChronoUnit.MICROS),input.expectedRevision());
         repository.reschedule(id,fixture,normalized);return detail(id,owner);
     }
     /** Register one of your saved teams (you must own or manage it); its current squad is copied as the roster. */
     @Transactional public Tournament.Detail registerSavedTeam(UUID id,Tournament.SavedTeamInput input,UUID owner){
-        repository.owned(id,owner,true);required(input.id());required(input.teamId());
+        repository.editable(id,owner);required(input.id());required(input.teamId());
         var squad=savedSquad(input.teamId(),owner);
         onlyOneTeam(id,input.id(),squad.players());
         repository.registerSavedTeam(id,input.id(),input.teamId(),squad.name(),squad.players());
@@ -145,7 +170,7 @@ public class TournamentService {
     }
     /** Re-copy the saved team's current squad into this tournament (e.g. after adding a replacement player). */
     @Transactional public Tournament.Detail syncSavedTeam(UUID id,UUID team,UUID owner){
-        repository.owned(id,owner,true);
+        repository.editable(id,owner);
         UUID saved=repository.savedTeamOf(id,team);
         // A team that joined through an approved request belongs to someone else, but its manager
         // already agreed to play: the organizer may refresh the roster from that squad.

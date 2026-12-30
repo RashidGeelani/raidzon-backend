@@ -9,6 +9,13 @@ raidzon:
       auth-key: ${RAIDZON_MSG91_AUTH_KEY:}
       template-id: ${RAIDZON_MSG91_TEMPLATE_ID:}
 
+  # Phone push notifications through Expo's push service (team invites, match started, full time).
+  # Off until RAIDZON_PUSH_ENABLED=true. The access token is only needed if "Enhanced security for
+  # push notifications" is turned on in the Expo account; leave it empty otherwise.
+  push:
+    enabled: ${RAIDZON_PUSH_ENABLED:false}
+    expo-access-token: ${RAIDZON_EXPO_ACCESS_TOKEN:}
+
   database:
     url: ${RAIDZON_DATABASE_URL}
     username: ${RAIDZON_DATABASE_USERNAME}

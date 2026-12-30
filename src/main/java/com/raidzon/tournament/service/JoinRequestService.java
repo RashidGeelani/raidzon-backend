@@ -85,7 +85,7 @@ public class JoinRequestService {
     @Transactional
     public Tournament.Detail approve(UUID requestId, JoinRequest.Decision decision, UUID actor) {
         var stored = requests.lock(requestId);
-        tournaments.owned(stored.tournamentId(), actor, true);
+        tournaments.editable(stored.tournamentId(), actor);
         if (stored.status().equals("APPROVED")) return tournaments.detail(stored.tournamentId(), actor);
         if (!stored.status().equals("PENDING")) throw conflict("REQUEST_DECIDED", "This request was already " + stored.status().toLowerCase() + ".");
         // The squad is read now, so approval copies the team as it is today.
@@ -110,7 +110,7 @@ public class JoinRequestService {
 
     @Transactional
     public Tournament.Detail registration(UUID tournamentId, boolean open, UUID actor) {
-        tournaments.owned(tournamentId, actor, true);
+        tournaments.editable(tournamentId, actor);
         requests.setRegistrationOpen(tournamentId, open);
         return tournaments.detail(tournamentId, actor);
     }

@@ -19,7 +19,8 @@ import java.util.UUID;
 public class MatchController {
     private final MatchService matches; private final GuestClaimService claims; private final ObjectMapper json; private final Clock clock;
     private final com.raidzon.scorecard.live.LiveMatchHub live;
-    public MatchController(MatchService matches,GuestClaimService claims,ObjectMapper json,Clock clock,com.raidzon.scorecard.live.LiveMatchHub live){this.matches=matches;this.claims=claims;this.json=json;this.clock=clock;this.live=live;}
+    private final com.raidzon.push.PushService push;
+    public MatchController(MatchService matches,GuestClaimService claims,ObjectMapper json,Clock clock,com.raidzon.scorecard.live.LiveMatchHub live,com.raidzon.push.PushService push){this.matches=matches;this.claims=claims;this.json=json;this.clock=clock;this.live=live;this.push=push;}
     private <T> T decode(JsonNode input,Class<T> type,String... fields){
         if(!input.isObject())throw new IllegalArgumentException("Expected a JSON object.");
         var allowed=Set.of(fields);
@@ -53,7 +54,7 @@ public class MatchController {
     @PostMapping("/{matchId}/events") public JsonNode event(@PathVariable UUID matchId,@RequestBody JsonNode body,@RequestAttribute("identity") AuthIdentity actor){
         var request=decode(body,MatchEventRequest.class,"id","baseVersion","rulesetVersion","occurredAt","intent");time(request.occurredAt());
         var result=matches.append(matchId,request,actor.accountId(),actor.deviceId());var state=state(result.state());
-        if(!result.duplicate())live.publish(matchId,result.currentVersion(),state);ObjectNode response=json.valueToTree(result);response.set("state",state);return response;
+        if(!result.duplicate()){live.publish(matchId,result.currentVersion(),state);push.matchProgress(matchId,result.currentVersion(),result.state().status());}ObjectNode response=json.valueToTree(result);response.set("state",state);return response;
     }
     /**
      * "Continue scoring here". Body {"verificationToken": proof from a fresh OTP on this phone}; an empty body only

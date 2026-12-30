@@ -5,7 +5,11 @@ import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
-public record Tournament(UUID id, String name, String venue, LocalDate startsOn, int halfMinutes, int raidSeconds) {
+/** state and district are optional (null when not set); see com.raidzon.tournament.service.Places. */
+public record Tournament(UUID id, String name, String venue, LocalDate startsOn, int halfMinutes, int raidSeconds, String state, String district) {
+    public Tournament(UUID id, String name, String venue, LocalDate startsOn, int halfMinutes, int raidSeconds) {
+        this(id, name, venue, startsOn, halfMinutes, raidSeconds, null, null);
+    }
     public record TeamInput(UUID id, String name) {}
     /** jersey: shirt number 0-999 (unique within the team), optional; it pre-fills match setup. */
     public record RosterPlayer(String name, String phone, Integer jersey) {
@@ -61,13 +65,18 @@ public record Tournament(UUID id, String name, String venue, LocalDate startsOn,
     public record Group(UUID id, String name, List<UUID> teamIds) {}
     /** groups: every team exactly once; for league and knockout send one entry with id null holding the draw order. */
     public record ArrangementInput(List<Group> groups) {}
-    /** champion: the final's winner once decided. */
+    /** champion: the final's winner once decided. finishedAt: set when the organizer finished the tournament (nothing can change after). */
     public record Detail(Tournament tournament, List<Team> teams, List<Fixture> fixtures, List<Standing> standings, boolean registrationOpen,
-                         Format format, List<Group> groups, UUID championId) {}
+                         Format format, List<Group> groups, UUID championId, Instant finishedAt) {}
+    /** Edit a tournament's details: the same fields and rules as create (raid time stays the standard 30 seconds).
+     *  state and district both left out: keep what is saved (older apps don't send them); blank clears them. */
+    public record DetailsInput(String name, String venue, LocalDate startsOn, int halfMinutes, String state, String district) {}
+    /** fixturesRemoved: unplayed fixtures deleted with the team; regenerate: the format's fixtures must be generated again. */
+    public record TeamRemoval(Detail detail, int fixturesRemoved, boolean regenerate) {}
     public record PublicTeam(UUID id, String name, List<String> players) {}
     /** sponsors: Title sponsor first, with logo URLs (see com.raidzon.promo.Sponsors). */
     public record PublicDetail(Tournament tournament, List<PublicTeam> teams, List<Fixture> fixtures, List<Standing> standings, boolean registrationOpen,
-                               Format format, List<Group> groups, UUID championId, List<com.raidzon.promo.Sponsors.Sponsor> sponsors) {}
+                               Format format, List<Group> groups, UUID championId, List<com.raidzon.promo.Sponsors.Sponsor> sponsors, Instant finishedAt) {}
     public record PlayerRanking(UUID playerId,String name,long matches,long raidPoints,long tacklePoints,String teamName) {}
     /** A player's public page: the same completed tournament matches the tournament leaderboards already show. */
     /** superRaids … highFives: career milestones over the same matches (AccountRepository.performance, tournament matches only). */
@@ -75,6 +84,9 @@ public record Tournament(UUID id, String name, String venue, LocalDate startsOn,
                                long superRaids,long superTackles,long superTens,long highFives) {}
     /** A publicly watchable match that is not finished: tournamentId/tournamentName are null for a shared friendly. */
     public record LiveMatch(UUID matchId,UUID tournamentId,String tournamentName,String teamA,String teamB,int scoreA,int scoreB,String status,Instant updatedAt) {}
+    public record PlaceCount(String state,String district,long tournaments) {}
+    /** states and districts: the choices for organizers (a state without a list takes a typed district). places: districts with public tournaments. */
+    public record PlaceOptions(List<String> states,java.util.Map<String,List<String>> districts,List<PlaceCount> places) {}
     /** Explore tab: live public matches plus players (with a public page) whose name matches the search. */
     public record Explore(List<LiveMatch> live,List<PlayerRanking> players) {}
     public record PlayerTournament(UUID tournamentId,String name,LocalDate startsOn,String teamName,long matches,long raidPoints,long tacklePoints) {}
